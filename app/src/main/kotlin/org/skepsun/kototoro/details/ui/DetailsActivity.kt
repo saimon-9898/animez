@@ -157,7 +157,11 @@ class DetailsActivity :
             DetailsAction.Resume -> openReader()
             DetailsAction.ResumeIncognito -> openReader(isIncognitoMode = true)
             DetailsAction.ManageDownloads -> router.openDownloads()
-            is DetailsAction.OpenContent -> router.openDetails(action.content)
+            is DetailsAction.OpenContent -> {
+                if (!viewModel.reloadInPlaceIfVariant(action.content.url, action.content.title)) {
+                    router.openDetails(action.content)
+                }
+            }
             DetailsAction.Favorite -> viewModel.getContentOrNull()?.let(this.router::showFavoriteDialog)
             DetailsAction.Share -> viewModel.getContentOrNull()?.let(this.router::showShareDialog)
             DetailsAction.ForgetHistory -> viewModel.removeFromHistory()
@@ -166,7 +170,11 @@ class DetailsActivity :
             is DetailsAction.OpenTrackingDiscover -> this.router.openTrackingDiscover(action.service, action.forceLoad)
             is DetailsAction.SearchAuthorOnSource -> this.router.openSearch(action.source, action.author)
             is DetailsAction.SearchAuthorEverywhere -> this.router.openSearch(action.author, SearchKind.AUTHOR)
-            is DetailsAction.SearchTagOnSource -> this.router.openTagSource(action.tag)
+            is DetailsAction.SearchTagOnSource -> {
+                if (!viewModel.reloadInPlaceIfVariant(action.tag.key, action.tag.title)) {
+                    this.router.openTagSource(action.tag)
+                }
+            }
             is DetailsAction.SearchTagEverywhere -> this.router.openSearch(action.tagTitle, SearchKind.TAG)
             is DetailsAction.OpenWebUrl -> router.openBrowser(action.url, null, null)
             is DetailsAction.SelectBranch -> viewModel.setSelectedBranch(action.branch)
