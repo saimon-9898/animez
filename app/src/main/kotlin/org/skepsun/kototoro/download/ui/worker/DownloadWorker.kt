@@ -1868,32 +1868,8 @@ class DownloadWorker @AssistedInject constructor(
         }
     }
 
-    private fun UniFile.findOrCreateDirectory(name: String): UniFile =
-        findFile(name) ?: checkNotNull(createDirectory(name)) { "Cannot create directory: $name" }
-
     private fun UniFile.findOrCreateFile(name: String): UniFile =
         findFile(name) ?: checkNotNull(createFile(name)) { "Cannot create file: $name" }
-
-    private fun readVideoIndex(mangaDir: UniFile, manga: Content): org.skepsun.kototoro.local.data.ContentIndex {
-        val text = mangaDir.findFile("index.json")?.openInputStream()?.use { input ->
-            input.bufferedReader(Charsets.UTF_8).readText()
-        }
-        val existing = text?.let {
-            runCatching { org.skepsun.kototoro.local.data.ContentIndex(it) }.getOrNull()
-        }
-        return (existing ?: org.skepsun.kototoro.local.data.ContentIndex(null)).apply {
-            if (existing == null && !manga.isLocal) {
-                setContentInfo(manga)
-            }
-        }
-    }
-
-    private fun writeVideoIndex(mangaDir: UniFile, index: org.skepsun.kototoro.local.data.ContentIndex) {
-        val indexFile = mangaDir.findOrCreateFile("index.json")
-        indexFile.openOutputStream().use { output ->
-            output.write(index.toString().toByteArray(Charsets.UTF_8))
-        }
-    }
 
     private suspend fun downloadVideoImpl(
         manga: Content,
@@ -1905,14 +1881,18 @@ class DownloadWorker @AssistedInject constructor(
         var downloaded = 0
         val videoRoot = localStorageManager.getVideoStorageRoot()
         checkNotNull(videoRoot) { applicationContext.getString(R.string.cannot_find_available_storage) }
-        val mangaDir = videoRoot.file.findOrCreateDirectory(manga.title.toFileNameSafe())
-        android.util.Log.i("DownloadWorker", "downloadVideoImpl: root=${videoRoot.uri} dir=${mangaDir.uri}")
+        // Videos are saved directly in the configured download directory — no per-series
+        // subfolder. Series identity lives in the file name instead (see flatVideoFileName),
+        // and download state is tracked by VideoDownloadIndex URIs rather than a per-series
+        // index.json, which could not exist side by side for multiple series in one directory.
+        // Previously downloaded videos in old per-title subfolders keep playing through
+        // their recorded URIs; the local library scan also still finds them there.
+        val downloadDir = videoRoot.file
+        android.util.Log.i("DownloadWorker", "downloadVideoImpl: root=${videoRoot.uri} dir=${downloadDir.uri}")
         val repo = mangaRepositoryFactory.createWithDiagnostics(manga.source).requireAvailableRepository(
             tag = "DownloadWorker",
             prefix = "downloadVideoImpl_repository_unavailable",
         ) { "Download source ${manga.source.name} is not available" }
-
-        val index = readVideoIndex(mangaDir, manga)
 
         for ((iterationIndex, chapter) in chapters.withIndex()) {
             if (chapter.value.id in excludedIds) {
@@ -1939,13 +1919,13 @@ class DownloadWorker @AssistedInject constructor(
                 shouldDownloadVideoAsHls(target.mediaKind, target.url) {
                     probeResponsePrefix(repo.source, target.url, target.headers)
                 }
-            var fileName = buildVideoFileName(chapter, target.extension(torrentStream, downloadAsHls))
-            val outputFile = mangaDir.findOrCreateFile(fileName)
-            val partialFile = mangaDir.findOrCreateFile("$fileName.part")
+            var fileName = buildVideoFileName(manga, chapter, target.extension(torrentStream, downloadAsHls))
+            val outputFile = downloadDir.findOrCreateFile(fileName)
+            val partialFile = downloadDir.findOrCreateFile("$fileName.part")
             try {
                 if (outputFile.exists() && outputFile.length() > 0L) {
                     partialFile.delete()
-                    mangaDir.findFile("$fileName.part.state")?.delete()
+                    downloadDir.findFile("$fileName.part.state")?.delete()
                     videoDownloadIndex.put(manga.id, chapter.value.id, outputFile.uri.toString())
                     downloaded += 1
                     continue
@@ -1995,7 +1975,7 @@ class DownloadWorker @AssistedInject constructor(
                         }
                     }
                 }
-                val publishedFile = mangaDir.findFile(fileName) ?: outputFile
+                val publishedFile = downloadDir.findFile(fileName) ?: outputFile
 
                 // Download external tracks (subtitles, audio)
                 val baseName = fileName.substringBeforeLast('.')
@@ -2003,7 +1983,7 @@ class DownloadWorker @AssistedInject constructor(
                     val rawExt = track.url.substringBefore('?').substringAfterLast('.', "srt").lowercase()
                     val ext = if (rawExt.length <= 5) rawExt else "srt"
                     val langSafe = track.lang.toFileNameSafe().ifEmpty { "Unknown" }
-                    val trackFile = mangaDir.findOrCreateFile("${baseName}_sub_${langSafe}.$ext")
+                    val trackFile = downloadDir.findOrCreateFile("${baseName}_sub_${langSafe}.$ext")
                     if (!trackFile.exists() || trackFile.length() == 0L) {
                         try {
                             downloadTrackFile(repo.source, track, target.headers, trackFile)
@@ -2017,7 +1997,7 @@ class DownloadWorker @AssistedInject constructor(
                     val rawExt = track.url.substringBefore('?').substringAfterLast('.', "m4a").lowercase()
                     val ext = if (rawExt.length <= 5) rawExt else "m4a"
                     val langSafe = track.lang.toFileNameSafe().ifEmpty { "Unknown" }
-                    val trackFile = mangaDir.findOrCreateFile("${baseName}_aud_${langSafe}.$ext")
+                    val trackFile = downloadDir.findOrCreateFile("${baseName}_aud_${langSafe}.$ext")
                     if (!trackFile.exists() || trackFile.length() == 0L) {
                         try {
                             downloadTrackFile(repo.source, track, target.headers, trackFile)
@@ -2029,8 +2009,6 @@ class DownloadWorker @AssistedInject constructor(
                 }
 
                 videoDownloadIndex.put(manga.id, chapter.value.id, publishedFile.uri.toString())
-                index.addChapter(chapter, fileName)
-                writeVideoIndex(mangaDir, index)
                 scanDownloadedFile(publishedFile)
                 downloaded += 1
                 publishState(currentState.copy(downloadedChapters = downloaded))
@@ -2089,13 +2067,16 @@ class DownloadWorker @AssistedInject constructor(
         )
     }
 
-    private fun buildVideoFileName(chapter: IndexedValue<ContentChapter>, ext: String): String {
-        val title = chapter.value.title.ifNullOrEmpty {
+    private fun buildVideoFileName(
+        manga: Content,
+        chapter: IndexedValue<ContentChapter>,
+        ext: String,
+    ): String {
+        val episodeTitle = chapter.value.title.ifNullOrEmpty {
             val num = chapter.value.numberString() ?: (chapter.index + 1).toString()
             "Episode $num"
         }
-        val safeTitle = title.toFileNameSafe()
-        return "$safeTitle.$ext"
+        return flatVideoFileName(manga.title, episodeTitle, ext)
     }
 
     private suspend fun downloadDirectVideo(
