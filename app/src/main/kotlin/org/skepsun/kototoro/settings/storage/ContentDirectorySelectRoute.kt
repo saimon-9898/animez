@@ -1,7 +1,7 @@
 package org.skepsun.kototoro.settings.storage
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.skepsun.kototoro.R
+import org.skepsun.kototoro.core.os.OpenDocumentTreeHelper
 import org.skepsun.kototoro.settings.compose.SettingsAlertDialog
 import org.skepsun.kototoro.settings.compose.SettingsDialogActionButton
 
@@ -35,7 +36,15 @@ fun ContentDirectorySelectRoute(
     onError: (Throwable) -> Unit,
     viewModel: ContentDirectorySelectViewModel = hiltViewModel(key = "directory-$contentType"),
 ) {
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+    // Explicit read/write/persistable flags: the picked tree URI is stored and reused
+    // for downloads across process restarts, which requires a persistable grant.
+    val picker = rememberLauncherForActivityResult(
+        OpenDocumentTreeHelper.OpenDocumentTreeContractDefault(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+        ),
+    ) { uri ->
         uri?.let(viewModel::onCustomDirectoryPicked)
     }
     LaunchedEffect(contentType) { viewModel.initialize(contentType) }

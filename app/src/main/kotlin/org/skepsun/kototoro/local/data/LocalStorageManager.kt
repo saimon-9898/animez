@@ -11,6 +11,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
+import android.util.Log
 import androidx.annotation.WorkerThread
 import androidx.core.content.ContextCompat
 import androidx.core.net.toFile
@@ -38,6 +39,7 @@ private const val DIR_NAME = "manga"
 private const val DIR_NAME_NOVEL = "novel"
 private const val DIR_NAME_VIDEO = "video"
 private const val NOMEDIA = ".nomedia"
+private const val TAG = "LocalStorageManager"
 private const val CACHE_DISK_PERCENTAGE = 0.02
 private const val CACHE_SIZE_MIN: Long = 10 * 1024 * 1024 // 10MB
 private const val CACHE_SIZE_MAX: Long = 250 * 1024 * 1024 // 250MB
@@ -147,9 +149,15 @@ class LocalStorageManager @Inject constructor(
     }
 
     suspend fun getDefaultWriteableRoot(): LocalStorageRoot? = runInterruptible(Dispatchers.IO) {
+        // The configured custom root is gated on readability, not UniFile canWrite():
+        // for SAF trees canWrite() also requires provider write-support metadata flags
+        // that some providers omit, which silently diverted downloads back to the
+        // app-private folder after the user picked a custom directory. Readability
+        // still proves the persisted grant is alive; a truly unwritable root fails
+        // loudly when a download actually tries to create files there.
         settings.mangaStorageUri
             ?.let { LocalStorageRoot.fromUri(context, it) }
-            ?.takeIf(LocalStorageRoot::isWriteable)
+            ?.takeIf(LocalStorageRoot::isReadable)
             ?: getFallbackStorageDir()?.let(LocalStorageRoot::fromFile)?.takeIf(LocalStorageRoot::isWriteable)
     }
 
@@ -187,9 +195,10 @@ class LocalStorageManager @Inject constructor(
     }
 
     suspend fun getDefaultNovelWriteableRoot(): LocalStorageRoot? = runInterruptible(Dispatchers.IO) {
+        // Readability gate for the configured root — see getDefaultWriteableRoot().
         settings.novelStorageUri
             ?.let { LocalStorageRoot.fromUri(context, it) }
-            ?.takeIf(LocalStorageRoot::isWriteable)
+            ?.takeIf(LocalStorageRoot::isReadable)
             ?: getFallbackNovelStorageDir()?.let(LocalStorageRoot::fromFile)?.takeIf(LocalStorageRoot::isWriteable)
     }
 
@@ -203,9 +212,10 @@ class LocalStorageManager @Inject constructor(
     }
 
     suspend fun getDefaultVideoWriteableRoot(): LocalStorageRoot? = runInterruptible(Dispatchers.IO) {
+        // Readability gate for the configured root — see getDefaultWriteableRoot().
         settings.videoStorageUri
             ?.let { LocalStorageRoot.fromUri(context, it) }
-            ?.takeIf(LocalStorageRoot::isWriteable)
+            ?.takeIf(LocalStorageRoot::isReadable)
             ?: getFallbackVideoStorageDir()?.let(LocalStorageRoot::fromFile)?.takeIf(LocalStorageRoot::isWriteable)
     }
 
@@ -437,10 +447,18 @@ class LocalStorageManager @Inject constructor(
      */
     @WorkerThread
     fun getVideoStorageRoot(): LocalStorageRoot? {
-        settings.videoStorageUri
-            ?.let { LocalStorageRoot.fromUri(context, it) }
-            ?.takeIf(LocalStorageRoot::isWriteable)
-            ?.let { return it }
+        val configuredUri = settings.videoStorageUri
+        if (configuredUri != null) {
+            val configured = configuredUri.let { LocalStorageRoot.fromUri(context, it) }
+            // Readability gate — see getDefaultWriteableRoot(). A readable persisted
+            // root is honored even when UniFile's metadata-based canWrite() says no;
+            // only an unreadable (grant revoked / folder gone) root falls back, and
+            // that fallback is now logged instead of silent.
+            if (configured != null && configured.isReadable()) {
+                return configured
+            }
+            Log.w(TAG, "Configured video directory is not readable, falling back to defaults: $configuredUri")
+        }
         settings.videoStorageDir
             ?.takeIfWriteable()
             ?.let(LocalStorageRoot::fromFile)

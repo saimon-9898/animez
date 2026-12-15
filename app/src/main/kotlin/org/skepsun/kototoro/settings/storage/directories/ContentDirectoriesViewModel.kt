@@ -47,10 +47,15 @@ class ContentDirectoriesViewModel @Inject constructor(
             if (!root.isReadable()) {
                 throw AccessDeniedException(java.io.File(root.displayPath))
             }
+            // Picking a folder here must also make it the active download directory for
+            // its kind. Previously the URI was only added to the readable-roots list, so
+            // the default stayed on the app-private folder and downloads kept going there
+            // even though the user had just picked a custom directory. (The *StorageUri
+            // setters also register the URI in the user-specified sets.)
             when (kind) {
-                StorageContentKind.MANGA -> settings.userSpecifiedContentDirectoryUris += root.uri
-                StorageContentKind.NOVEL -> settings.userSpecifiedNovelDirectoryUris += root.uri
-                StorageContentKind.VIDEO -> settings.userSpecifiedVideoDirectoryUris += root.uri
+                StorageContentKind.MANGA -> settings.mangaStorageUri = root.uri
+                StorageContentKind.NOVEL -> settings.novelStorageUri = root.uri
+                StorageContentKind.VIDEO -> settings.videoStorageUri = root.uri
             }
             storageManager.setDirIsNoMedia(root)
             loadList()
@@ -77,7 +82,11 @@ class ContentDirectoriesViewModel @Inject constructor(
 
     fun onDefaultClick(root: LocalStorageRoot, kind: StorageContentKind) {
         launchLoadingJob(Dispatchers.Default) {
-            require(root.isWriteable()) { "Directory is not writeable: ${root.displayPath}" }
+            // Readability is the gate that matters here: UniFile's SAF canWrite() also
+            // requires provider write-support metadata flags that some providers omit,
+            // which made valid picked folders impossible to select as default. A truly
+            // unwritable root still fails loudly when a download tries to create files.
+            require(root.isReadable()) { "Directory is not readable: ${root.displayPath}" }
             when (kind) {
                 StorageContentKind.MANGA -> settings.mangaStorageUri = root.uri
                 StorageContentKind.NOVEL -> settings.novelStorageUri = root.uri

@@ -50,7 +50,10 @@ class ContentDirectorySelectViewModel @Inject constructor(
         launchJob(Dispatchers.Default) {
             storageManager.takePermissions(uri)
             val root = storageManager.resolveRoot(uri)
-            if (!root.isWriteable()) {
+            // Gate on readability, not UniFile canWrite(): the SAF metadata-flag check
+            // rejects folders from providers that omit write-support flags even though
+            // the granted permission allows creating files there.
+            if (!root.isReadable()) {
                 throw AccessDeniedException(File(root.displayPath))
             }
             when (contentType) {
