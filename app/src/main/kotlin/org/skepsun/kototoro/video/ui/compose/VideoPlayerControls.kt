@@ -36,6 +36,10 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -99,6 +103,12 @@ data class VideoPlayerControlState(
     val chapterGroupLabel: String? = null,
     val playbackSpeedLabel: String = "1.00x",
     val qualityLabel: String? = null,
+    /** Number of downloadable sources resolved for the current chapter (badge on the download button). */
+    val downloadSourceCount: Int = 0,
+    /** True while download sources are being fetched for the current chapter. */
+    val downloadSourcesLoading: Boolean = false,
+    /** Whether the floating download button is shown at all. */
+    val showDownloadButton: Boolean = false,
 )
 
 /** Events emitted by Compose. The Activity or a ViewModel owns the Media3 side effects. */
@@ -119,6 +129,7 @@ sealed interface VideoPlayerAction {
     data object ToggleFullscreen : VideoPlayerAction
     data object ToggleScreenLock : VideoPlayerAction
     data object AddNote : VideoPlayerAction
+    data object OpenDownloadSources : VideoPlayerAction
 }
 
 /**
@@ -147,25 +158,79 @@ fun VideoPlayerControls(
         exit = fadeOut(),
         modifier = modifier,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (isTvPresentation) Modifier.focusGroup() else Modifier),
-            verticalArrangement = Arrangement.SpaceBetween,
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (isTvPresentation) Modifier.focusGroup() else Modifier),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                VideoPlayerTopControls(
+                    state = state,
+                    onAction = onAction,
+                    primaryFocusRequester = primaryFocusRequester,
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                VideoPlayerBottomControls(
+                    state = state,
+                    onAction = onAction,
+                    onInteractionStart = onInteractionStart,
+                    onInteractionEnd = onInteractionEnd,
+                    primaryFocusRequester = primaryFocusRequester,
+                )
+            }
+            if (state.showDownloadButton) {
+                DownloadSourcesButton(
+                    count = state.downloadSourceCount,
+                    isLoading = state.downloadSourcesLoading,
+                    onClick = { onAction(VideoPlayerAction.OpenDownloadSources) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 16.dp, bottom = 112.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Floating download button pinned to the bottom-right of the player. The badge shows
+ * how many download sources were resolved for the current chapter; while the first
+ * resolution is still running it shows a spinner instead.
+ */
+@Composable
+private fun DownloadSourcesButton(
+    count: Int,
+    isLoading: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BadgedBox(
+        badge = {
+            if (count > 0) {
+                Badge { Text(text = count.toString()) }
+            }
+        },
+        modifier = modifier,
+    ) {
+        FloatingActionButton(
+            onClick = onClick,
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         ) {
-            VideoPlayerTopControls(
-                state = state,
-                onAction = onAction,
-                primaryFocusRequester = primaryFocusRequester,
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            VideoPlayerBottomControls(
-                state = state,
-                onAction = onAction,
-                onInteractionStart = onInteractionStart,
-                onInteractionEnd = onInteractionEnd,
-                primaryFocusRequester = primaryFocusRequester,
-            )
+            if (isLoading && count == 0) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                Icon(
+                    painter = painterResource(R.drawable.ic_download),
+                    contentDescription = stringResource(R.string.downloads),
+                )
+            }
         }
     }
 }

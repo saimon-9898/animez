@@ -145,6 +145,9 @@ import org.skepsun.kototoro.space.domain.awaitCompletion
 import com.bytedance.danmaku.render.engine.DanmakuView
 import eu.kanade.tachiyomi.animesource.model.Video
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlin.math.roundToInt
 import androidx.activity.viewModels
@@ -186,6 +189,10 @@ import org.skepsun.kototoro.video.ui.compose.VideoSubtitleSettingsDialog
 import org.skepsun.kototoro.video.ui.compose.VideoSubtitleSettingsDialogState
 import org.skepsun.kototoro.video.ui.compose.VideoChapterDialog
 import org.skepsun.kototoro.video.ui.compose.VideoChapterDialogState
+import org.skepsun.kototoro.video.domain.resolveVideoCandidates
+import org.skepsun.kototoro.video.ui.compose.VideoDownloadSourceItem
+import org.skepsun.kototoro.video.ui.compose.VideoDownloadSourcesSheet
+import org.skepsun.kototoro.video.ui.compose.VideoDownloadSourcesUiState
 import org.skepsun.kototoro.video.ui.compose.VideoPlayerControls
 import org.skepsun.kototoro.video.ui.compose.VideoPlayerTvKeyAction
 import org.skepsun.kototoro.video.ui.compose.VideoPlayerTvKeyDispatcher
@@ -325,6 +332,11 @@ class VideoPlayerActivity : BaseComposeFullscreenActivity(), ReaderNavigationCal
     private var unlockButtonVisible by mutableStateOf(false)
     private var seekFeedbackState by mutableStateOf<VideoSeekFeedbackState?>(null)
     private var actionDialogState by mutableStateOf<VideoActionDialogState?>(null)
+    private var downloadSourcesState by mutableStateOf(VideoDownloadSourcesUiState())
+    private var downloadSheetVisible by mutableStateOf(false)
+    private var downloadSourcesJob: Job? = null
+    private var downloadSourcesChapterId: Long = Long.MIN_VALUE
+    private var downloadAutoPoppedChapterId: Long = Long.MIN_VALUE
     private var videoAnnotationState by mutableStateOf<VideoAnnotationState?>(null)
     private var chapterDialogState by mutableStateOf<VideoChapterDialogState?>(null)
     private var subtitleSettingsDialogVisible by mutableStateOf(false)
@@ -835,6 +847,14 @@ class VideoPlayerActivity : BaseComposeFullscreenActivity(), ReaderNavigationCal
                             },
                         )
                     }
+                    if (downloadSheetVisible) {
+                        VideoDownloadSourcesSheet(
+                            state = downloadSourcesState,
+                            onDismissRequest = { downloadSheetVisible = false },
+                            onRefresh = { refreshDownloadSources(forceRefresh = true) },
+                            onDownload = ::downloadSource,
+                        )
+                    }
                     spaceSwitcherDelegate.Fab(
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -1015,6 +1035,7 @@ class VideoPlayerActivity : BaseComposeFullscreenActivity(), ReaderNavigationCal
                 if (isScreenLocked) exitScreenLock() else enterScreenLock()
             }
             VideoPlayerAction.AddNote -> openVideoAnnotation()
+            VideoPlayerAction.OpenDownloadSources -> openDownloadSources()
         }
         if (tvPresentationEnabled && action != VideoPlayerAction.NavigateBack) {
             restartControlsAutoHide()
@@ -1052,6 +1073,9 @@ class VideoPlayerActivity : BaseComposeFullscreenActivity(), ReaderNavigationCal
             chapterGroupLabel = currentChapter?.branch?.trim()?.takeIf(String::isNotEmpty),
             playbackSpeedLabel = "%.2fx".format(appSettings.videoPlaybackSpeed),
             qualityLabel = availableVideos.takeIf { it.isNotEmpty() }?.let { buildQualityButtonLabel() },
+            downloadSourceCount = downloadSourcesState.items.size.takeIf { it > 0 } ?: availableVideos.size,
+            downloadSourcesLoading = downloadSourcesState.isLoading,
+            showDownloadButton = showDownloadButton(),
         )
     }
 
@@ -1508,6 +1532,7 @@ class VideoPlayerActivity : BaseComposeFullscreenActivity(), ReaderNavigationCal
         headers: Map<String, String>? = null,
         startMs: Long? = null,
     ) {
+        resetDownloadSources()
         val normalizedUrl = TVBoxPlayback.normalizeLocator(url.trim())
         extractTvBoxChapterPlaybackUrl(normalizedUrl)?.let { playbackUrl ->
             Log.d("VideoPlayerActivity", "Resolved TVBox chapter playback URL from locator: $playbackUrl")
@@ -1631,6 +1656,7 @@ class VideoPlayerActivity : BaseComposeFullscreenActivity(), ReaderNavigationCal
                 showPlayerMessage(org.skepsun.kototoro.R.string.error_occurred, SnackbarDuration.Long)
                 return
             }
+            setSingleDownloadSource(normalizedUrl, mergedHeaders)
             startPlayback(normalizedUrl, source, mergedHeaders, startMs = startMs)
             return
         }
@@ -1663,6 +1689,10 @@ class VideoPlayerActivity : BaseComposeFullscreenActivity(), ReaderNavigationCal
                         chapters.find { it.url == url }
                     } ?: chapters.firstOrNull()
 
+                    // Fetch download sources eagerly, in parallel with playback
+                    // resolution below, so the badge count and popup are ready
+                    // as soon as the video page opens.
+                    currentChapter?.let { refreshDownloadSources(it) }
                     if (currentChapter != null) {
                         android.util.Log.d("VideoPlayer", "Loading current chapter: ${currentChapter.title} (id=${currentChapter.id})")
                         val resolved = try {
@@ -1683,6 +1713,7 @@ class VideoPlayerActivity : BaseComposeFullscreenActivity(), ReaderNavigationCal
                                         }
                                         availableVideos = videos
                                         updateQualityButtonVisibility()
+                                        syncDownloadSourcesFromAvailableVideos()
                                         currentVideoSource = manga.source
                                         currentVideoIndex = videos.indexOfFirst { it.preferred }
                                             .takeIf { it >= 0 } ?: 0
@@ -1736,6 +1767,7 @@ class VideoPlayerActivity : BaseComposeFullscreenActivity(), ReaderNavigationCal
                                 if (fallbackVideos.isNotEmpty()) {
                                     availableVideos = fallbackVideos
                                     updateQualityButtonVisibility()
+                                    syncDownloadSourcesFromAvailableVideos()
                                     currentVideoSource = manga.source
                                     currentVideoIndex = 0
                                     val selected = fallbackVideos[currentVideoIndex]
@@ -2476,6 +2508,7 @@ class VideoPlayerActivity : BaseComposeFullscreenActivity(), ReaderNavigationCal
                 ?.takeIf { it >= 0 }
                 ?: 0
             updateQualityButtonVisibility()
+            syncDownloadSourcesFromAvailableVideos()
             if (pendingCloudstreamFallback != null) {
                 fulfilPendingCloudstreamFallback()
             }
@@ -2805,13 +2838,15 @@ class VideoPlayerActivity : BaseComposeFullscreenActivity(), ReaderNavigationCal
                     onClick = ::showAspectRatioDialog,
                 ),
                 VideoActionDialogItem(
-                    title = if (availableVideos.isEmpty()) {
+                    title = downloadSourcesState.items.size.takeIf { it > 0 }?.let { count ->
+                        getString(R.string.save_manga_video) + " ($count)"
+                    } ?: if (availableVideos.isEmpty()) {
                         getString(R.string.save_manga_video)
                     } else {
                         getString(R.string.save_manga_video) + " (" + availableVideos.size + ")"
                     },
                     iconRes = R.drawable.ic_download,
-                    onClick = ::downloadCurrentChapter,
+                    onClick = ::openDownloadSources,
                 ),
                 VideoActionDialogItem(
                     title = getString(R.string.video_detail),
@@ -2929,6 +2964,256 @@ class VideoPlayerActivity : BaseComposeFullscreenActivity(), ReaderNavigationCal
         return chaptersViewModel.getAllChapters().ifEmpty {
             currentMangaContent()?.chapters.orEmpty()
         }
+    }
+
+    private fun resetDownloadSources() {
+        downloadSourcesJob?.cancel()
+        downloadSourcesJob = null
+        downloadSourcesChapterId = Long.MIN_VALUE
+        downloadSourcesState = VideoDownloadSourcesUiState()
+        syncComposeControlState()
+    }
+
+    private fun showDownloadButton(): Boolean {
+        val manga = mangaContent ?: return false
+        if (manga.isLocal) return false
+        return downloadSourcesState.isLoading ||
+            downloadSourcesState.items.isNotEmpty() ||
+            availableVideos.isNotEmpty()
+    }
+
+    private fun openDownloadSources() {
+        downloadSheetVisible = true
+        if (downloadSourcesState.items.isEmpty() && !downloadSourcesState.isLoading) {
+            refreshDownloadSources()
+        }
+    }
+
+    /**
+     * Mirrors the playback candidate list into the download-sources popup state.
+     * Called wherever [availableVideos] is assigned during playback preparation,
+     * so the badge count and popup are populated without a second resolution.
+     */
+    private fun syncDownloadSourcesFromAvailableVideos() {
+        if (availableVideos.isEmpty()) return
+        val chapterId = readerState?.chapterId
+            ?: playerChapterList().firstOrNull()?.id
+            ?: Long.MIN_VALUE
+        val items = availableVideos.map { video ->
+            val isTorrent = video.internalData == TORRENT_VIDEO_MARKER || video.videoUrl.isTorrentLocator()
+            val isHls = video.internalData == HLS_VIDEO_MARKER ||
+                video.videoUrl.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+            VideoDownloadSourceItem(
+                url = video.videoUrl,
+                title = video.videoTitle,
+                resolution = video.resolution?.takeIf { it > 0 },
+                kindLabel = downloadKindLabel(isTorrent, isHls, video.videoUrl),
+                headers = headersToMap(video.headers),
+                subtitleCount = video.subtitleTracks.size,
+                isDirectFile = !isTorrent && !isHls,
+            )
+        }
+        downloadSourcesChapterId = chapterId
+        downloadSourcesState = downloadSourcesState.copy(
+            isLoading = false,
+            items = items,
+            sizes = downloadSourcesState.sizes.filterKeys { url -> items.any { it.url == url } },
+            error = null,
+        )
+        maybeAutoPopDownloadSources(chapterId)
+        probeDownloadSourceSizes(items)
+        syncComposeControlState()
+    }
+
+    private fun setSingleDownloadSource(url: String, headers: Map<String, String>?) {
+        val manga = mangaContent ?: return
+        if (manga.isLocal) return
+        val chapterId = readerState?.chapterId
+            ?: playerChapterList().firstOrNull()?.id
+            ?: Long.MIN_VALUE
+        val isTorrent = url.isTorrentLocator()
+        val isHls = url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+        val item = VideoDownloadSourceItem(
+            url = url,
+            title = "",
+            kindLabel = downloadKindLabel(isTorrent, isHls, url),
+            headers = headers.orEmpty(),
+            isDirectFile = !isTorrent && !isHls,
+        )
+        downloadSourcesChapterId = chapterId
+        downloadSourcesState = VideoDownloadSourcesUiState(
+            items = listOf(item),
+            sizes = downloadSourcesState.sizes,
+        )
+        maybeAutoPopDownloadSources(chapterId)
+        probeDownloadSourceSizes(listOf(item))
+        syncComposeControlState()
+    }
+
+    /**
+     * (Re-)resolves download sources for [chapter] with the shared resolver.
+     * Launched eagerly and in parallel with playback preparation. Aniyomi and
+     * Cloudstream playback already enumerate every link, so for those repos this
+     * is a no-op unless [forceRefresh] hard-refreshes from the popup.
+     */
+    private fun refreshDownloadSources(chapter: ContentChapter? = null, forceRefresh: Boolean = false) {
+        val manga = mangaContent ?: return
+        if (manga.isLocal) return
+        val targetChapter = chapter
+            ?: playerChapterList().find { it.id == readerState?.chapterId }
+            ?: return
+        if (!forceRefresh &&
+            downloadSourcesChapterId == targetChapter.id &&
+            downloadSourcesState.items.isNotEmpty()
+        ) {
+            return
+        }
+        val repo = runCatching { mangaRepositoryFactory.create(manga.source) }.getOrNull() ?: return
+        if (!forceRefresh && (repo is AniyomiAnimeRepository || repo is CloudstreamContentRepository)) {
+            return
+        }
+        downloadSourcesJob?.cancel()
+        downloadSourcesChapterId = targetChapter.id
+        downloadSourcesState = downloadSourcesState.copy(isLoading = true, error = null)
+        syncComposeControlState()
+        downloadSourcesJob = lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val candidates = repo.resolveVideoCandidates(targetChapter)
+                    .filterNot { it.mediaKind == PlaybackMediaKind.DASH }
+                val items = candidates.map { candidate ->
+                    val isTorrent = candidate.isTorrent || candidate.mediaKind == PlaybackMediaKind.TORRENT
+                    val isHls = candidate.mediaKind == PlaybackMediaKind.HLS ||
+                        candidate.url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+                    VideoDownloadSourceItem(
+                        url = candidate.url,
+                        title = candidate.title,
+                        resolution = candidate.resolution?.takeIf { it > 0 },
+                        kindLabel = downloadKindLabel(isTorrent, isHls, candidate.url),
+                        headers = candidate.headers.orEmpty(),
+                        subtitleCount = candidate.subtitleTracks.size,
+                        isDirectFile = !isTorrent && !isHls,
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    downloadSourcesState = VideoDownloadSourcesUiState(
+                        items = items,
+                        sizes = downloadSourcesState.sizes.filterKeys { url ->
+                            items.any { it.url == url }
+                        },
+                    )
+                    if (!forceRefresh) {
+                        maybeAutoPopDownloadSources(targetChapter.id)
+                    }
+                    syncComposeControlState()
+                }
+                probeDownloadSourceSizes(items)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("VideoPlayerActivity", "Failed to resolve download sources", e)
+                withContext(Dispatchers.Main) {
+                    downloadSourcesState = downloadSourcesState.copy(
+                        isLoading = false,
+                        error = e.message?.takeIf { it.isNotBlank() },
+                    )
+                    syncComposeControlState()
+                }
+            }
+        }
+    }
+
+    private fun maybeAutoPopDownloadSources(chapterId: Long) {
+        if (downloadSourcesState.items.isEmpty()) return
+        if (downloadAutoPoppedChapterId == chapterId) return
+        downloadAutoPoppedChapterId = chapterId
+        downloadSheetVisible = true
+    }
+
+    private fun downloadKindLabel(isTorrent: Boolean, isHls: Boolean, url: String): String = when {
+        isTorrent -> "Torrent"
+        isHls -> "HLS"
+        else -> url.substringBefore('?').substringAfterLast('.', "")
+            .lowercase()
+            .takeIf { it.length in 2..5 }
+            ?.uppercase()
+            ?: "MP4"
+    }
+
+    /** Best-effort size probing for direct files, a few at a time, off the main thread. */
+    private fun probeDownloadSourceSizes(items: List<VideoDownloadSourceItem>) {
+        val toProbe = items.filter { it.isDirectFile && it.url !in downloadSourcesState.sizes }
+        if (toProbe.isEmpty()) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            toProbe.chunked(3).forEach { batch ->
+                val results = coroutineScope {
+                    batch.map { item -> async { item.url to probeDownloadSourceSize(item) } }.awaitAll()
+                }
+                results.forEach { (url, size) ->
+                    if (size != null) {
+                        withContext(Dispatchers.Main) {
+                            downloadSourcesState = downloadSourcesState.copy(
+                                sizes = downloadSourcesState.sizes + (url to size),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun probeDownloadSourceSize(item: VideoDownloadSourceItem): Long? {
+        return try {
+            val request = Request.Builder()
+                .url(item.url)
+                .apply {
+                    item.headers.forEach { (name, value) -> header(name, value) }
+                    header("Range", "bytes=0-0")
+                }
+                .build()
+            contentHttpClient.newCall(request).execute().use { response ->
+                val total = response.header("Content-Range")
+                    ?.substringAfterLast('/', "")
+                    ?.trim()
+                    ?.toLongOrNull()
+                when {
+                    response.code == 206 && total != null && total > 0 -> total
+                    response.isSuccessful -> response.body?.contentLength()?.takeIf { it > 0 }
+                    else -> null
+                }
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun downloadSource(item: VideoDownloadSourceItem) {
+        val manga = mangaContent ?: run {
+            showPlayerMessage(R.string.operation_not_supported)
+            return
+        }
+        val chapterId = downloadSourcesChapterId.takeIf { it != Long.MIN_VALUE }
+            ?: readerState?.chapterId
+            ?: run {
+                showPlayerMessage(R.string.operation_not_supported)
+                return
+            }
+        val task = DownloadTask(
+            mangaId = manga.id,
+            displayMangaId = manga.id,
+            isPaused = false,
+            isSilent = false,
+            chaptersIds = longArrayOf(chapterId),
+            destination = null,
+            format = null,
+            allowMeteredNetwork = true,
+            // The worker re-resolves candidates and matches this title/resolution.
+            preferredQuality = item.title.ifBlank { item.resolution?.let { "${it}p" } },
+        )
+        lifecycleScope.launch {
+            downloadScheduler.schedule(setOf(manga to task))
+            showPlayerMessage(R.string.download_started)
+        }
+        downloadSheetVisible = false
     }
 
     private fun downloadCurrentChapter() {
