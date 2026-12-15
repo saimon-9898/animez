@@ -36,6 +36,8 @@ import org.skepsun.kototoro.core.ui.compose.KototoroLoadingIndicator
 import org.skepsun.kototoro.core.ui.compose.CompactContentCoverShape
 import org.skepsun.kototoro.core.ui.compose.performSelectionHapticFeedback
 import org.skepsun.kototoro.core.nav.AppRouter
+import org.skepsun.kototoro.core.util.FileSize
+import org.skepsun.kototoro.core.util.ext.getQuantityStringSafe
 import org.skepsun.kototoro.core.util.ext.getThemeColor
 import org.skepsun.kototoro.core.util.ext.takeIfUsableImageUri
 import org.skepsun.kototoro.download.ui.list.DownloadItemModel
@@ -141,7 +143,32 @@ fun AppDownloadsRoute(
                 )
             } else {
                 TopAppBar(
-                    title = { Text(stringResource(R.string.downloads)) },
+                    title = {
+                        Column {
+                            Text(stringResource(R.string.downloads))
+                            val context = LocalContext.current
+                            val runningModels = items.filterIsInstance<DownloadItemModel>()
+                                .filter { it.workState == WorkInfo.State.RUNNING && !it.isPaused }
+                            if (runningModels.isNotEmpty()) {
+                                val totalSpeed = runningModels.sumOf { it.speedBytesPerSecond }
+                                val countText = context.resources.getQuantityStringSafe(
+                                    R.plurals.items,
+                                    runningModels.size,
+                                    runningModels.size,
+                                )
+                                val subtitle = if (totalSpeed > 0L) {
+                                    "$countText · ${FileSize.BYTES.format(context, totalSpeed)}/s"
+                                } else {
+                                    countText
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    },
                     navigationIcon = {
                         val context = LocalContext.current
                         IconButton(onClick = { (context as? android.app.Activity)?.finish() }) {

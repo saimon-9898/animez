@@ -8,7 +8,7 @@ import java.io.IOException
  * [org.skepsun.kototoro.core.prefs.AppSettings] and are passed in by the worker.
  */
 internal object DownloadPolicy {
-    const val HLS_SEGMENT_CONCURRENCY = 3
+    const val HLS_SEGMENT_CONCURRENCY = 6
     const val MAX_WORK_RETRIES = 2
 
     /** Spacing between requests to a slowdown-enabled source; 0 turns the spacing off. */

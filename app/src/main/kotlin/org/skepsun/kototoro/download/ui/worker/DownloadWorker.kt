@@ -50,6 +50,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.internal.closeQuietly
 import okio.IOException
@@ -153,6 +154,7 @@ import java.util.UUID
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import javax.inject.Inject
@@ -2086,6 +2088,25 @@ class DownloadWorker @AssistedInject constructor(
         outputFile: UniFile,
         onProgress: suspend (Int, Int) -> Unit,
     ) {
+        // Segmented (multi-connection) download for large Range-capable files: parallel
+        // Range requests usually saturate the link where a single stream cannot. Falls
+        // through to the single-stream path below whenever segmenting does not apply
+        // (small file, no Range support, local torrent proxy, plain .part resume).
+        val hasSegmentState = segmentedStateExists(outputFile)
+        if (outputFile.length().coerceAtLeast(0L) == 0L || hasSegmentState) {
+            val segmentedTotal = probeSegmentedTotal(source, url, headers)
+            val ranges = segmentedTotal?.let { SegmentedDownloadPlanner.plan(it) }
+            if (segmentedTotal != null && ranges != null) {
+                downloadSegmented(source, url, headers, outputFile, segmentedTotal, ranges, onProgress)
+                return
+            }
+            if (hasSegmentState) {
+                // Ranges are no longer offered: drop stale segment parts so the
+                // single-stream path below re-downloads cleanly instead of leaving
+                // orphaned chunk files behind.
+                cleanupSegmentParts(outputFile)
+            }
+        }
         val resumeAt = outputFile.length().coerceAtLeast(0L)
         val request = PageLoader.createPageRequest(url, source, headers)
             .newBuilder()
@@ -2141,6 +2162,194 @@ class DownloadWorker @AssistedInject constructor(
                     }
                     if (totalBytes > 0) {
                         onProgress(100, 100)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Client for segmented downloads: no whole-call deadline, and a dispatcher that
+     * actually allows the segment connections to run in parallel on one host. */
+    private fun segmentedVideoClient(): OkHttpClient = okHttp.newBuilder()
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = SegmentedDownloadPlanner.SEGMENT_COUNT
+            },
+        )
+        .build()
+
+    private fun isLocalProxyUrl(url: String): Boolean =
+        url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")
+
+    private fun segmentedStateExists(outputFile: UniFile): Boolean =
+        outputFile.getParentFile()
+            ?.findFile("${outputFile.name}.segstate")
+            ?.let { it.exists() && it.length() > 0L } == true
+
+    private fun cleanupSegmentParts(outputFile: UniFile) {
+        val dir = outputFile.getParentFile() ?: return
+        dir.findFile("${outputFile.name}.segstate")?.delete()
+        var index = 0
+        while (true) {
+            val chunk = dir.findFile("${outputFile.name}.chunk$index") ?: break
+            chunk.delete()
+            index++
+        }
+    }
+
+    /**
+     * Returns the total size when the server honors Range requests (206 + a parsable
+     * Content-Range total), or null when segmented downloading does not apply.
+     */
+    private suspend fun probeSegmentedTotal(
+        source: ContentSource,
+        url: String,
+        headers: Map<String, String>?,
+    ): Long? {
+        if (isLocalProxyUrl(url)) {
+            return null
+        }
+        val request = PageLoader.createPageRequest(url, source, headers)
+            .newBuilder()
+            .header("Range", "bytes=0-0")
+            .build()
+        return try {
+            segmentedVideoClient().newCall(request).await().use { response ->
+                if (response.code != 206) {
+                    null
+                } else {
+                    SegmentedDownloadPlanner.parseTotalFromContentRange(response.header("Content-Range"))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Downloads [outputFile] as parallel byte-range segments into per-segment part
+     * files, then concatenates them. Interrupted runs resume per segment: the segstate
+     * file records the total the segments were planned for, and a changed total
+     * discards the stale parts.
+     */
+    private suspend fun downloadSegmented(
+        source: ContentSource,
+        url: String,
+        headers: Map<String, String>?,
+        outputFile: UniFile,
+        totalBytes: Long,
+        ranges: List<SegmentRange>,
+        onProgress: suspend (Int, Int) -> Unit,
+    ) {
+        val dir = outputFile.getParentFile() ?: error("Segmented download has no parent directory")
+        val stateFile = dir.findOrCreateFile("${outputFile.name}.segstate")
+        val savedTotal = stateFile
+            .takeIf { it.exists() && it.length() > 0L }
+            ?.openInputStream()
+            ?.bufferedReader()
+            ?.use { it.readLine()?.toLongOrNull() }
+        if (savedTotal != totalBytes) {
+            ranges.forEach { range ->
+                dir.findFile("${outputFile.name}.chunk${range.index}")?.delete()
+            }
+            stateFile.openOutputStream(false).bufferedWriter().use { writer ->
+                writer.write(totalBytes.toString())
+            }
+        }
+        val chunkFiles = ranges.map { range ->
+            dir.findOrCreateFile("${outputFile.name}.chunk${range.index}")
+        }
+        val downloaded = AtomicLong(
+            ranges.mapIndexed { index, range ->
+                minOf(chunkFiles[index].length().coerceAtLeast(0L), range.length)
+            }.sum(),
+        )
+        val lastNotify = AtomicLong(0L)
+        val client = segmentedVideoClient()
+        coroutineScope {
+            ranges.mapIndexed { index, range ->
+                async {
+                    downloadSegmentChunk(
+                        client = client,
+                        source = source,
+                        url = url,
+                        headers = headers,
+                        range = range,
+                        chunkFile = chunkFiles[index],
+                        downloaded = downloaded,
+                        lastNotify = lastNotify,
+                        totalBytes = totalBytes,
+                        onProgress = onProgress,
+                    )
+                }
+            }.awaitAll()
+        }
+        ranges.forEachIndexed { index, range ->
+            val length = chunkFiles[index].length()
+            check(length == range.length) {
+                "Segment ${range.index} incomplete: $length/${range.length} bytes"
+            }
+        }
+        outputFile.openOutputStream(false).sink().buffer().use { sink ->
+            chunkFiles.forEach { chunk ->
+                chunk.openInputStream().use { input ->
+                    sink.writeAll(input.source())
+                }
+            }
+        }
+        chunkFiles.forEach { it.delete() }
+        stateFile.delete()
+        onProgress(100, 100)
+    }
+
+    private suspend fun downloadSegmentChunk(
+        client: OkHttpClient,
+        source: ContentSource,
+        url: String,
+        headers: Map<String, String>?,
+        range: SegmentRange,
+        chunkFile: UniFile,
+        downloaded: AtomicLong,
+        lastNotify: AtomicLong,
+        totalBytes: Long,
+        onProgress: suspend (Int, Int) -> Unit,
+    ) {
+        val already = chunkFile.length().coerceIn(0L, range.length)
+        if (already == range.length) {
+            return
+        }
+        val request = PageLoader.createPageRequest(url, source, headers)
+            .newBuilder()
+            .header("Range", "bytes=${range.start + already}-${range.endInclusive}")
+            .build()
+        val response = client.newCall(request).await()
+        if (response.code != 206) {
+            // The probe proved Range support, so a non-206 here means the server
+            // changed behavior mid-download; fail loudly and let the retry resume
+            // from the segment parts instead of writing a corrupt chunk.
+            val code = response.code
+            response.closeQuietly()
+            throw IOException("Server ignored Range for segment ${range.index} (HTTP $code)")
+        }
+        response.use { resp ->
+            val body = resp.body ?: error("Response body is null")
+            chunkFile.openOutputStream(already > 0L).sink().buffer().use { sink ->
+                val sourceStream = body.source()
+                val buffer = okio.Buffer()
+                while (true) {
+                    val read = sourceStream.read(buffer, 64 * 1024)
+                    if (read == -1L) break
+                    sink.write(buffer, read)
+                    val done = downloaded.addAndGet(read.toLong())
+                    onTransferBytes(done)
+                    val last = lastNotify.get()
+                    if (done - last >= 256 * 1024 && lastNotify.compareAndSet(last, done)) {
+                        val percent = ((done.coerceAtMost(totalBytes) * 100) / totalBytes).toInt().coerceIn(0, 100)
+                        onProgress(percent, 100)
                     }
                 }
             }
@@ -2216,6 +2425,16 @@ class DownloadWorker @AssistedInject constructor(
         }
         android.util.Log.i("DownloadWorker", "HLS output file: ${outputFile.uri}")
         val keyCache: MutableMap<String, ByteArray> = ConcurrentHashMap()
+        // Segment requests all hit one host; the shared client's default dispatcher
+        // (5/host) would cap the parallel batches, so give segments their own.
+        val segmentClient = okHttp.newBuilder()
+            .dispatcher(
+                Dispatcher().apply {
+                    maxRequests = 32
+                    maxRequestsPerHost = DownloadPolicy.HLS_SEGMENT_CONCURRENCY
+                },
+            )
+            .build()
         val stateFile = outputFile.getParentFile()?.findOrCreateFile("${outputFile.name}.state")
         val savedState = stateFile?.takeIf { it.exists() && it.length() > 0L }?.let { file ->
             runCatching {
@@ -2242,6 +2461,7 @@ class DownloadWorker @AssistedInject constructor(
                         async {
                             runFailsafe {
                                 downloadHlsSegment(
+                                    client = segmentClient,
                                     source = source,
                                     mediaUrl = mediaUrl,
                                     segment = indexed.value,
@@ -2290,6 +2510,7 @@ class DownloadWorker @AssistedInject constructor(
     }
 
     private suspend fun downloadHlsSegment(
+        client: OkHttpClient,
         source: ContentSource,
         mediaUrl: String,
         segment: HlsSegment,
@@ -2300,7 +2521,7 @@ class DownloadWorker @AssistedInject constructor(
             .newBuilder()
             .apply { segment.range?.let { header("Range", it) } }
             .build()
-        val response = okHttp.newCall(request).await().ensureSuccess()
+        val response = client.newCall(request).await().ensureSuccess()
         return response.use { resp ->
             val body = resp.body ?: error("Response body is null")
             body.use {
