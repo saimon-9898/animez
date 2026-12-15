@@ -41,7 +41,10 @@ def activeAbiFilters = (debugOnlyAbiBuild && !forceAllAbis) ? ['arm64-v8a'] : al
 def resolveVersionCode() {
 	// Kept inside the method on purpose: a script-level `def` is a local of the script's run()
 	// method and is not visible from here.
-	def lastPublishedVersionCode = 1239
+	// 7400: the feat/cloudstream-filters-downloads-rename merge recount dropped the
+	// commit count below the last feat-branch builds (7349), which Android refuses
+	// as a downgrade. Keep the floor above every published build.
+	def lastPublishedVersionCode = 7400
 	if (project.hasProperty('kototoroVersionCode')) {
 		return project.property('kototoroVersionCode').toString().toInteger()
 	}
