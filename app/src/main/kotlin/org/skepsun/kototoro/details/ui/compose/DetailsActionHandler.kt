@@ -53,7 +53,13 @@ internal fun handleDetailsAction(
         )
 
         DetailsAction.ManageDownloads -> appRouter.openDownloads()
-        is DetailsAction.OpenContent -> appRouter.openDetails(action.content)
+        is DetailsAction.OpenContent -> {
+            // Same-entity variants (category/sort of the listing already open)
+            // reload in place instead of pushing another details page.
+            if (!viewModel.reloadInPlaceIfVariant(action.content.url, action.content.title)) {
+                appRouter.openDetails(action.content)
+            }
+        }
         DetailsAction.Favorite -> viewModel.getContentOrNull()?.let(appRouter::showFavoriteDialog)
         DetailsAction.Share -> viewModel.getContentOrNull()?.let(appRouter::showShareDialog)
         DetailsAction.ForgetHistory -> viewModel.removeFromHistory()
@@ -63,7 +69,13 @@ internal fun handleDetailsAction(
         is DetailsAction.OpenTrackingDiscover -> appRouter.openTrackingDiscover(action.service, action.forceLoad)
         is DetailsAction.SearchAuthorOnSource -> appRouter.openSearch(action.source, action.author)
         is DetailsAction.SearchAuthorEverywhere -> appRouter.openSearch(action.author, SearchKind.AUTHOR)
-        is DetailsAction.SearchTagOnSource -> appRouter.openTagSource(action.tag)
+        is DetailsAction.SearchTagOnSource -> {
+            // Same-entity chip taps (category/sort of the open listing) update
+            // this page in place instead of opening a new details page.
+            if (!viewModel.reloadInPlaceIfVariant(action.tag.key, action.tag.title)) {
+                appRouter.openTagSource(action.tag)
+            }
+        }
         is DetailsAction.SearchTagEverywhere -> appRouter.openSearch(action.tagTitle, SearchKind.TAG)
         is DetailsAction.OpenWebUrl -> appRouter.openBrowser(action.url, null, null)
         is DetailsAction.SelectBranch -> viewModel.setSelectedBranch(action.branch)

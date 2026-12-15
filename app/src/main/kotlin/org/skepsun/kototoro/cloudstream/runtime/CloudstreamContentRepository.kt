@@ -211,17 +211,20 @@ class CloudstreamContentRepository(
     }
 
     /**
-     * Extensions publish cast members twice: as plain tags and as "Actress: <name>"
-     * recommendations that carry her profile URL. Return that URL for the matching tag so
-     * the tag opens the profile instead of searching the bare name.
+     * Extensions publish entities twice: as plain tags and as prefixed recommendations
+     * ("Actress: <name>", "Model: <name>", "Channel: <name>", "Network: <name>",
+     * "Category: <name>", "Site: <name>") that carry the entity URL. Return that URL for
+     * the matching tag so the tag opens/colors the entity instead of searching the bare name.
      */
     private fun actressProfileUrl(response: LoadResponse, tag: String): String? {
         val recommendations = response.recommendations.orEmpty()
         val wanted = tag.trim()
         val match = recommendations.firstOrNull { recommendation ->
             val name = recommendation.name.trim()
-            name.startsWith(ACTRESS_TAG_PREFIX, ignoreCase = true) &&
-                name.substring(ACTRESS_TAG_PREFIX.length).trim().equals(wanted, ignoreCase = true)
+            STRUCTURED_TAG_PREFIXES.any { prefix ->
+                name.startsWith(prefix, ignoreCase = true) &&
+                    name.substring(prefix.length).trim().equals(wanted, ignoreCase = true)
+            }
         } ?: recommendations.firstOrNull { recommendation ->
             // Cup-size, tag, or name-matched recommendation shares the tag title
             // (e.g. provider-emitted "G-Cup" pill -> /cup-size/g/ listing).
@@ -948,7 +951,9 @@ class CloudstreamContentRepository(
     companion object {
         private const val TAG = "CloudstreamRepo"
         private const val SECTION_TAG_PREFIX = "cloudstream-section:"
-        private const val ACTRESS_TAG_PREFIX = "Actress:"
+        private val STRUCTURED_TAG_PREFIXES = listOf(
+            "Actress:", "Model:", "Channel:", "Site:", "Network:", "Category:",
+        )
         private const val PLAYBACK_CACHE_TTL_MILLIS = 20 * 60 * 1000L
         private val PLAYABLE_LINK_TYPES = setOf(
             ExtractorLinkType.VIDEO,

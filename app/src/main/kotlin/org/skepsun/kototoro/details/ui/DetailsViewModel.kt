@@ -3910,6 +3910,30 @@ class DetailsViewModel @Inject constructor(
         loadingJob = doLoad(force = true)
     }
 
+    /**
+     * Reloads the displayed details page in place when [url] is a same-entity variant
+     * of the current content URL — e.g. another category or sort of the same model /
+     * site / network / category listing (CloudStream-structured pages). Returns true
+     * when handled; callers must not navigate. Everything else returns false.
+     */
+    fun reloadInPlaceIfVariant(url: String, title: String): Boolean {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+        val current = getContentOrNull() ?: baseLoadedDetails?.toContent() ?: return false
+        if (!isSameEntityVariantUrl(current.url, url)) return false
+        if (current.url == url) return true
+        val target = current.copy(
+            id = url.hashCode().toLong(),
+            title = title,
+            url = url,
+            publicUrl = url,
+        )
+        activeMangaIdFlow.value = target.id
+        currentLoadIntentOverride = ContentIntent.of(target)
+        loadingJob.cancel()
+        loadingJob = doLoad(force = true)
+        return true
+    }
+
     fun refreshSourceBindings() {
         sourceBindingsRefreshJob?.cancel()
         sourceBindingsRefreshJob = launchJob(Dispatchers.IO) {
@@ -4524,4 +4548,26 @@ class DetailsViewModel @Inject constructor(
         /** Cap on PornhwaDB results offered in the picker; the catalogue holds ~1400 works. */
         const val PORNHWA_DB_SEARCH_LIMIT = 40
     }
+}
+
+private val SAME_ENTITY_SECTIONS = setOf("models", "sites", "networks", "categories")
+
+/**
+ * True when [targetUrl] addresses the same entity listing as [currentUrl]: same host,
+ * same section (/models/, /sites/, /networks/, /categories/) and same entity slug —
+ * differing only in trailing category/sort/page segments.
+ */
+internal fun isSameEntityVariantUrl(currentUrl: String, targetUrl: String): Boolean {
+    fun hostAndSegments(u: String): List<String>? {
+        val afterScheme = u.substringAfter("://", "")
+        if (afterScheme.isBlank()) return null
+        return afterScheme.split("/").filter { it.isNotBlank() }
+    }
+    val current = hostAndSegments(currentUrl) ?: return false
+    val target = hostAndSegments(targetUrl) ?: return false
+    if (current.size < 3 || target.size < 3) return false
+    if (current[0] != target[0]) return false
+    val section = current[1]
+    if (section !in SAME_ENTITY_SECTIONS || target[1] != section) return false
+    return current[2] == target[2]
 }

@@ -763,6 +763,16 @@ fun DetailsHeader(
                     ) {
                         content?.tags.orEmpty().forEach { tag ->
                             val isSensitiveTag = isSensitiveDetailsTag(tag)
+                            // Structured entity tags (model/channel/network/category
+                            // listings) get distinct hues so they stand apart from
+                            // plain category tags; sensitive styling stays as fallback.
+                            val entityColor = when (detailsTagEntityKind(tag)) {
+                                DetailsTagEntityKind.MODEL -> Color(0xFFE91E63)
+                                DetailsTagEntityKind.SITE -> Color(0xFF2196F3)
+                                DetailsTagEntityKind.NETWORK -> Color(0xFF9C27B0)
+                                DetailsTagEntityKind.CATEGORY -> Color(0xFF009688)
+                                null -> null
+                            }
                             SuggestionChip(
                                 onClick = { onTagClick(tag) },
                                 modifier = Modifier
@@ -778,23 +788,19 @@ fun DetailsHeader(
                                     )
                                 },
                                 colors = SuggestionChipDefaults.suggestionChipColors(
-                                    containerColor = if (isSensitiveTag) {
-                                        Color(0xFFE3B341).copy(alpha = 0.22f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surface.copy(alpha = 0.48f)
+                                    containerColor = when {
+                                        entityColor != null -> entityColor.copy(alpha = 0.22f)
+                                        isSensitiveTag -> Color(0xFFE3B341).copy(alpha = 0.22f)
+                                        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.48f)
                                     },
-                                    labelColor = if (isSensitiveTag) {
-                                        MaterialTheme.colorScheme.onSurface
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
+                                    labelColor = MaterialTheme.colorScheme.onSurface,
                                 ),
                                 border = SuggestionChipDefaults.suggestionChipBorder(
                                     enabled = true,
-                                    borderColor = if (isSensitiveTag) {
-                                        Color(0xFFE3B341).copy(alpha = 0.68f)
-                                    } else {
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                                    borderColor = when {
+                                        entityColor != null -> entityColor.copy(alpha = 0.8f)
+                                        isSensitiveTag -> Color(0xFFE3B341).copy(alpha = 0.68f)
+                                        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
                                     },
                                 ),
                             )

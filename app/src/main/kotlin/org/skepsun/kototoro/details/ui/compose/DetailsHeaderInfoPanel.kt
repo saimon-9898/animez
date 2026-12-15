@@ -703,6 +703,29 @@ internal fun isSensitiveDetailsTag(tag: ContentTag): Boolean {
     return tag.title.containsAdultTagKeyword()
 }
 
+internal enum class DetailsTagEntityKind { MODEL, SITE, NETWORK, CATEGORY }
+
+/**
+ * Entity kind of a structured (http-key) tag, inferred from the first path segment of
+ * its URL (CloudStream-style /models/, /sites/, /networks/, /categories/ listings).
+ * Null for plain-text tags and any other keys — those keep the default chip colors.
+ */
+internal fun detailsTagEntityKind(tag: ContentTag): DetailsTagEntityKind? {
+    val key = tag.key
+    if (!key.startsWith("http://") && !key.startsWith("https://")) return null
+    val firstSegment = key.substringAfter("://")
+        .substringAfter("/")
+        .substringBefore("/")
+        .substringBefore("?")
+    return when (firstSegment) {
+        "models" -> DetailsTagEntityKind.MODEL
+        "sites" -> DetailsTagEntityKind.SITE
+        "networks" -> DetailsTagEntityKind.NETWORK
+        "categories" -> DetailsTagEntityKind.CATEGORY
+        else -> null
+    }
+}
+
 internal data class SourceOptionDisplayModel(
     val title: String,
     val subtitle: String,
