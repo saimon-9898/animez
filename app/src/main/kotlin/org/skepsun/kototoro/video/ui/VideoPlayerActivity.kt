@@ -56,6 +56,7 @@ import org.skepsun.kototoro.core.nav.ReaderIntent
 import androidx.core.net.toUri
 import androidx.media3.ui.PlayerView
 import org.skepsun.kototoro.local.data.ContentIndex
+import org.skepsun.kototoro.core.model.isLocal
 import org.skepsun.kototoro.reader.ui.ReaderState
 import org.skepsun.kototoro.parsers.model.Content
 import org.skepsun.kototoro.parsers.model.ContentSource as ParsersContentSource
