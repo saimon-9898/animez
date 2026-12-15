@@ -3,6 +3,7 @@ package org.skepsun.kototoro.details.ui
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.skepsun.kototoro.cloudstream.runtime.isListingVideoEpisodeUrl
 
 class SameEntityVariantUrlTest {
 
@@ -58,5 +59,49 @@ class SameEntityVariantUrlTest {
         )
         assertFalse(isSameEntityVariantUrl(base, "models/giselle-palmer/facial/"))
         assertFalse(isSameEntityVariantUrl(base, "https://www.wowxxx.to/models/"))
+    }
+
+    @Test
+    fun `listing pages treat same-host video pages as detail episodes`() {
+        assertTrue(
+            isListingVideoEpisodeUrl(
+                "https://www.wowxxx.to/models/giselle-palmer/",
+                "https://www.wowxxx.to/videos/fuck-my-uncle/",
+            ),
+        )
+        assertTrue(
+            isListingVideoEpisodeUrl(
+                "https://www.wowxxx.to/networks/mom-lover/",
+                "https://www.wowxxx.to/videos/some-video/",
+            ),
+        )
+        assertTrue(
+            isListingVideoEpisodeUrl(
+                "https://www.wowxxx.to/categories/pov/latest-updates/",
+                "https://www.wowxxx.to/videos/some-video/",
+            ),
+        )
+    }
+
+    @Test
+    fun `non-listing pages and non-video episodes keep direct playback`() {
+        assertFalse(
+            isListingVideoEpisodeUrl(
+                "https://www.wowxxx.to/videos/some-video/",
+                "https://www.wowxxx.to/videos/other-video/",
+            ),
+        )
+        assertFalse(
+            isListingVideoEpisodeUrl(
+                "https://www.wowxxx.to/models/giselle-palmer/",
+                "https://example.com/videos/fuck-my-uncle/",
+            ),
+        )
+        assertFalse(
+            isListingVideoEpisodeUrl(
+                "https://www.wowxxx.to/models/giselle-palmer/",
+                "https://www.wowxxx.to/models/haley-reed/",
+            ),
+        )
     }
 }

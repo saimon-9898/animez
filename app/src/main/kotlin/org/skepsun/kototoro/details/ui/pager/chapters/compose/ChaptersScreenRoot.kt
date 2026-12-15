@@ -41,11 +41,9 @@ import org.skepsun.kototoro.details.ui.pager.ChaptersPagesViewModel
 import org.skepsun.kototoro.details.ui.pager.chapters.ChapterGroupsManager
 import org.skepsun.kototoro.details.ui.withVolumeHeaders
 import org.skepsun.kototoro.local.ui.LocalChaptersRemoveService
-import org.skepsun.kototoro.cloudstream.model.CloudstreamSource
-import org.skepsun.kototoro.parsers.model.Content
-import org.skepsun.kototoro.parsers.model.ContentChapter
+import org.skepsun.kototoro.cloudstream.runtime.isCloudstreamListingVideoEpisode
+import org.skepsun.kototoro.cloudstream.runtime.toCloudstreamVideoContent
 import org.skepsun.kototoro.parsers.model.ContentType
-import org.skepsun.kototoro.parsers.model.RATING_UNKNOWN
 import org.skepsun.kototoro.reader.ui.ReaderNavigationCallback
 
 @Composable
@@ -310,7 +308,7 @@ fun ChaptersScreenRoot(
                 // episode is a standalone video page — open its details first
                 // (tags, servers, download) instead of playing it directly.
                 if (manga.isCloudstreamListingVideoEpisode(item.chapter.url)) {
-                    router.openDetails(item.chapter.toVideoDetailsContent(manga))
+                    router.openDetails(item.chapter.toCloudstreamVideoContent(manga))
                     return@ChaptersScreen
                 }
                 val targetState = org.skepsun.kototoro.reader.ui.ReaderState(item.chapter.id, 0, 0)
@@ -439,40 +437,3 @@ private fun VideoQualityDialog(
     )
 }
 
-private val CLOUDSTREAM_LISTING_SECTIONS = setOf("models", "sites", "networks", "categories")
-
-/**
- * True when this content is a CloudStream listing page (model/channel/network/category)
- * and [chapterUrl] is a same-host standalone video page (/videos/<slug>/). Series
- * episodes, manga chapters and cross-host links keep the direct-to-reader behavior.
- */
-private fun Content.isCloudstreamListingVideoEpisode(chapterUrl: String): Boolean {
-    if (source !is CloudstreamSource) return false
-    if (chapterUrl == url) return false
-    fun hostAndSegments(u: String): List<String>? {
-        val afterScheme = u.substringAfter("://", "")
-        if (afterScheme.isBlank()) return null
-        return afterScheme.split("/").filter { it.isNotBlank() }
-    }
-    val current = hostAndSegments(url) ?: return false
-    val episode = hostAndSegments(chapterUrl) ?: return false
-    return current.size >= 3 && episode.size >= 3 &&
-        current[0] == episode[0] &&
-        current[1] in CLOUDSTREAM_LISTING_SECTIONS &&
-        episode[1] == "videos"
-}
-
-private fun ContentChapter.toVideoDetailsContent(owner: Content): Content = Content(
-    id = url.hashCode().toLong(),
-    title = title ?: owner.title,
-    altTitles = emptySet(),
-    url = url,
-    publicUrl = url,
-    rating = RATING_UNKNOWN,
-    contentRating = owner.contentRating,
-    coverUrl = null,
-    tags = emptySet(),
-    state = null,
-    authors = emptySet(),
-    source = owner.source,
-)

@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import coil3.compose.AsyncImage
 import org.skepsun.kototoro.cloudstream.runtime.CloudstreamMetadataCodec
+import org.skepsun.kototoro.cloudstream.runtime.isCloudstreamListingVideoEpisode
+import org.skepsun.kototoro.cloudstream.runtime.toCloudstreamVideoContent
 import org.skepsun.kototoro.core.nav.router
 import org.skepsun.kototoro.core.util.ext.findActivity
 import org.skepsun.kototoro.list.ui.model.ContentListModel
@@ -33,9 +35,10 @@ import org.skepsun.kototoro.parsers.model.Content
 import org.skepsun.kototoro.parsers.model.ContentChapter
 
 /**
- * Actress profile body for Cloudstream sources: her videos as poster cards (each opens the
- * player for that video) and the source's own filters as chips. The episode pane stays as the
- * playback queue, but everything is visible without opening it.
+ * Actress profile body for Cloudstream sources: her videos as poster cards and the source's
+ * own filters as chips. On listing pages (model/channel/network/category) a poster opens the
+ * video's own details page; elsewhere it opens the player for that video. The episode pane
+ * stays as the playback queue, but everything is visible without opening it.
  */
 @Composable
 internal fun ActressProfileSection(
@@ -93,7 +96,15 @@ internal fun ActressProfileSection(
 						VideoPosterCard(
 							chapter = chapter,
 							modifier = Modifier.weight(1f),
-							onClick = { activity?.router?.openVideo(manga, chapter.id) },
+							onClick = {
+								// Listing pages (model/channel/network/category): open the
+								// video's own page first instead of playing it directly.
+								if (manga.isCloudstreamListingVideoEpisode(chapter.url)) {
+									activity?.router?.openDetails(chapter.toCloudstreamVideoContent(manga))
+								} else {
+									activity?.router?.openVideo(manga, chapter.id)
+								}
+							},
 						)
 					}
 					repeat(3 - rowVideos.size) {
